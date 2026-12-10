@@ -1,0 +1,31 @@
+{
+  "name": "night-watch-backend",
+  "version": "0.1.0",
+  "description": "Night Watch real-time banking fraud detection API — Core Backend (Sprint 1 Foundation)",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "vitest run --exclude tests/atlas/**",
+    "test:offline": "vitest run --exclude tests/atlas/**",
+    "test:atlas": "vitest run tests/atlas",
+    "test:watch": "vitest --exclude tests/atlas/**"
+  },
+  "private": true,
+  "dependencies": {
+    "ajv": "^8.20.0",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "luxon": "^3.7.2",
+    "mongodb": "^7.10.0",
+    "pino": "^10.4.0"
+  },
+  "devDependencies": {
+    "supertest": "^7.3.2",
+    "vitest": "^5.1.2"
+  }
+}
