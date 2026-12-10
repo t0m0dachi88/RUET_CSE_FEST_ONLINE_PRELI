@@ -1,14 +1,10 @@
-/**
- * Rule Engine Integration Boundary (Sprint 1 Placeholder ONLY)
- *
- * PROVISIONAL — Awaiting approved Rule Engine design from the Rule Engine track.
- *
- * Strict Sprint 1 Exclusions:
- * - No natural-language rule parsing
- * - No rule compilation or AST definition
- * - No rule evaluation or historical feature computation
- * - No fraud decision logic
- *
- * See `docs/rule-engine-boundary.md` for the provisional boundary contract notes.
- */
+export { createRuleEngineAdapter } from './rule-engine-adapter.js';
+export { createRuleCompiler, compilePublishedFallback } from './rule-compiler.js';
+export { createRuleEvaluator, createOutcomeAggregationPolicy } from './rule-evaluator.js';
+export { createFactResolver } from './fact-resolver.js';
+export { createFeatureEngine, FEATURE_REGISTRY, FEATURE_NAMES } from './feature-engine.js';
+export { MISSING, getPath, jsonType, strictEqual } from './value-semantics.js';
+export { validateCondition, validateCompiledRule, collectReferencedFacts } from './ast.js';
+
+// This module is a provisional integration boundary until the approved Rule Engine is wired.
 export const RULE_ENGINE_BOUNDARY_STATUS = 'provisional-placeholder';

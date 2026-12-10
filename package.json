@@ -12,8 +12,9 @@
     "dev": "node --watch src/server.js",
     "test": "vitest run --exclude tests/atlas/**",
     "test:offline": "vitest run --exclude tests/atlas/**",
-    "test:atlas": "vitest run tests/atlas",
-    "test:watch": "vitest --exclude tests/atlas/**"
+    "test:atlas": "vitest run --config vitest.atlas.config.js",
+    "test:watch": "vitest --exclude tests/atlas/**",
+    "test:organizer": "node --test tests/organizer/*.test.js"
   },
   "private": true,
   "dependencies": {

@@ -17,6 +17,7 @@ import {
 import { EVENT_SCHEMAS } from './schemas.js';
 import { createEventValidator } from './validator.js';
 import { createEventPersistenceService } from './persistence.service.js';
+import { createSessionHistoryReader } from './session-history-reader.js';
 
 export const EVENTS_MODULE_STATUS = 'implemented';
 
@@ -38,4 +39,5 @@ export {
   EVENT_SCHEMAS,
   createEventValidator,
   createEventPersistenceService,
+  createSessionHistoryReader,
 };

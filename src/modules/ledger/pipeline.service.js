@@ -7,6 +7,7 @@ import {
   RULE_DECISIONS,
   STANDARD_ACK_BODY,
 } from '../events/constants.js';
+import { createSessionHistoryReader } from '../events/session-history-reader.js';
 
 const SECURITY_ACK_EVENT_TYPES = new Set([
   EVENT_TYPES.LOGIN,
@@ -63,15 +64,55 @@ function createRuleEnginePlaceholderResponse(eventType) {
  * @param {object} deps
  * @param {ReturnType<import('./ledger.service.js').createLedgerService>} deps.ledgerService
  * @param {ReturnType<import('../analysts/analyst.service.js').createAnalystService>} deps.analystService
+ * @param {ReturnType<import('../../repositories/events.repository.js').createEventsRepository>} [deps.eventsRepo]
  * @param {object | null} [deps.ruleEngineAdapter=null] - Provisional injectable Rule Engine adapter
  * @param {import('pino').Logger} [deps.logger]
  */
 export function createDecisionPipeline({
   ledgerService,
   analystService,
+  eventsRepo = null,
   ruleEngineAdapter = null,
   logger,
 }) {
+  /**
+   * Performs work that must happen when an event reaches the head of its session queue,
+   * but before the sequencer opens its MongoDB transaction. In particular, remote rule
+   * compilation must never hold a database transaction open.
+   *
+   * @param {object} event
+   * @param {object} [context]
+   * @returns {Promise<object | undefined>}
+   */
+  async function prepareEvent(event, context = {}) {
+    if (event.type !== EVENT_TYPES.RULES_UPDATE) {
+      return undefined;
+    }
+
+    if (ruleEngineAdapter && typeof ruleEngineAdapter.compileRuleset === 'function') {
+      try {
+        const compilation = await ruleEngineAdapter.compileRuleset(event.rules, {
+          timeoutMs: 4500,
+          sessionId: context.sessionId ?? event.session_id,
+          seq: context.seq ?? event.seq,
+        });
+        return { rulesetCompilation: compilation };
+      } catch (error) {
+        logger?.warn(
+          {
+            sessionId: context.sessionId ?? event.session_id,
+            seq: context.seq ?? event.seq,
+            err: { name: error?.name, code: error?.code, message: error?.message },
+          },
+          'Rule compilation failed before RULES_UPDATE transaction'
+        );
+        return { rulesetCompilation: { ok: false, error: 'COMPILATION_FAILED' } };
+      }
+    }
+
+    return undefined;
+  }
+
   /**
    * Processes a single ordered event inside the caller's MongoDB transaction context.
    *
@@ -114,23 +155,33 @@ export function createDecisionPipeline({
 
     // RULES_UPDATE delegates strictly to provisional injectable Rule Engine adapter
     if (event.type === EVENT_TYPES.RULES_UPDATE) {
-      if (!ruleEngineAdapter || typeof ruleEngineAdapter.activateRuleset !== 'function') {
+      if (!ruleEngineAdapter) {
         return createRuleEnginePlaceholderResponse(event.type);
       }
 
-      const activation = await ruleEngineAdapter.activateRuleset({
-        sessionId,
-        seq,
-        rules: event.rules,
-      });
-
-      if (activation && activation.ok === false) {
-        return {
-          statusCode: 422,
-          body: {
-            error: ERROR_CODES.COMPILATION_FAILED,
-          },
-        };
+      let compiledRuleset = null;
+      if (typeof ruleEngineAdapter.compileRuleset === 'function') {
+        const preparation = context.prepared ?? (await prepareEvent(event, context));
+        const compilation = preparation?.rulesetCompilation;
+        if (!compilation || compilation.ok !== true || !compilation.compiledRuleset) {
+          return {
+            statusCode: 422,
+            body: { error: ERROR_CODES.COMPILATION_FAILED },
+          };
+        }
+        compiledRuleset = compilation.compiledRuleset;
+      } else if (typeof ruleEngineAdapter.activateRuleset === 'function') {
+        // Backward-compatible path for the original provisional adapter contract.
+        const activation = await ruleEngineAdapter.activateRuleset({ sessionId, seq, rules: event.rules });
+        if (activation && activation.ok === false) {
+          return {
+            statusCode: 422,
+            body: { error: ERROR_CODES.COMPILATION_FAILED },
+          };
+        }
+        compiledRuleset = activation?.compiledRuleset ?? null;
+      } else {
+        return createRuleEnginePlaceholderResponse(event.type);
       }
 
       if (sessionsRepo && typeof sessionsRepo.updateRulesetMetadata === 'function') {
@@ -143,6 +194,8 @@ export function createDecisionPipeline({
             rule_count: Array.isArray(event.rules?.rules) ? event.rules.rules.length : 0,
             compiled: true,
             updated_at_seq: seq,
+            active_ruleset: event.rules,
+            compiled_ruleset: compiledRuleset,
           },
           { session: mongoSession }
         );
@@ -234,7 +287,11 @@ export function createDecisionPipeline({
     }
 
     // Step 4: Rule Engine (strictly behind provisional injectable adapter)
-    if (!ruleEngineAdapter || typeof ruleEngineAdapter.evaluate !== 'function') {
+    if (
+      !ruleEngineAdapter ||
+      (typeof ruleEngineAdapter.evaluateRules !== 'function' &&
+        typeof ruleEngineAdapter.evaluate !== 'function')
+    ) {
       return createRuleEnginePlaceholderResponse(event.type);
     }
 
@@ -257,15 +314,38 @@ export function createDecisionPipeline({
       );
     }
 
-    const ruleResult = await ruleEngineAdapter.evaluate({
-      sessionId,
-      seq,
-      event,
-      session,
-      accountBalance: availableBalance,
-      confirmedFraudPayee,
-      mongoSession,
-    });
+    let ruleResult;
+    if (typeof ruleEngineAdapter.evaluateRules === 'function') {
+      const confirmedFraudPayees = new Set();
+      if (confirmedFraudPayee && event.type === EVENT_TYPES.TRANSFER) {
+        confirmedFraudPayees.add(event.counterparty.account_id);
+      }
+
+      const historyReader = context.historyReader ?? (eventsRepo
+        ? createSessionHistoryReader({ eventsRepo, sessionId, mongoSession })
+        : null);
+
+      ruleResult = await ruleEngineAdapter.evaluateRules({
+        event,
+        compiledRuleset: session?.compiled_ruleset ?? null,
+        availableBalance,
+        confirmedFraudPayees,
+        historyReader,
+      });
+    } else if (typeof ruleEngineAdapter.evaluate === 'function') {
+      // Backward-compatible adapter contract used by earlier integration fixtures.
+      ruleResult = await ruleEngineAdapter.evaluate({
+        sessionId,
+        seq,
+        event,
+        session,
+        accountBalance: availableBalance,
+        confirmedFraudPayee,
+        mongoSession,
+      });
+    } else {
+      return createRuleEnginePlaceholderResponse(event.type);
+    }
 
     if (!ruleResult || !VALID_DECISION_SET.has(ruleResult.decision)) {
       throw new AppError({
@@ -283,7 +363,7 @@ export function createDecisionPipeline({
     const matchedRules = Array.isArray(ruleResult.matched_rules)
       ? [...ruleResult.matched_rules]
       : [];
-    const shouldFreeze = Boolean(ruleResult.freeze);
+    const shouldFreeze = Boolean(ruleResult.should_freeze ?? ruleResult.freeze);
     const facts =
       ruleResult.facts && typeof ruleResult.facts === 'object' ? { ...ruleResult.facts } : {};
     let explanation =
@@ -389,6 +469,7 @@ export function createDecisionPipeline({
   }
 
   return {
+    prepareEvent,
     processEvent,
   };
 }

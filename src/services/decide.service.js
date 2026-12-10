@@ -8,20 +8,19 @@ import { AppError, ERROR_CODES } from '../utils/errors.js';
  * Coordinates:
  * 1. Complete AJV structural & reference validation (`400` errors never consume sequences).
  * 2. `SESSION_START` initialization via `sessionService` (delivered alone, sets `next_seq_to_process = 2`).
- * 3. Ordered per-session execution via `sequencer` for `SESSION_END` and (when an injectable
- *    domain `processOrderedEvent` handler is provided) all subsequent event types.
+ * 3. Ordered per-session execution via `sequencer` for all non-SESSION_START events when the
+ *    composed core backend processor is enabled.
  * 4. Official error semantics (`REPLAY`, `409 PAYLOAD_MISMATCH`, `409 STALE_SEQ`).
  *
- * IMPORTANT (Sprint 3 scope boundary):
- * When no Sprint 4+ domain event processor is injected, validated non-session events return
- * HTTP `501 NOT_IMPLEMENTED` (`placeholder: true`) without storing a response or consuming a sequence.
+ * If constructed without a sequencer/domain processor (e.g. the bare Express app used by
+ * isolated HTTP tests), valid event execution remains an explicit 501 placeholder.
  *
  * @param {object} deps
  * @param {ReturnType<import('../modules/events/validator.js').createEventValidator>} deps.eventValidator
  * @param {ReturnType<import('../modules/sessions/sessions.service.js').createSessionService>} deps.sessionService
  * @param {ReturnType<import('../modules/idempotency/idempotency.service.js').createIdempotencyService>} deps.idempotencyService
  * @param {ReturnType<import('../modules/ordering/sequencer.js').createEventSequencer>} [deps.sequencer]
- * @param {boolean} [deps.hasDomainProcessor=false]
+ * @param {boolean} [deps.hasDomainProcessor=false] - True when the core event pipeline is wired
  * @param {ReturnType<import('../repositories/sessions.repository.js').createSessionsRepository>} deps.sessionsRepo
  * @param {ReturnType<import('../repositories/accounts.repository.js').createAccountsRepository>} deps.accountsRepo
  * @param {import('pino').Logger} [deps.logger]
@@ -68,13 +67,13 @@ export function createDecideService({
       return { statusCode: result.statusCode, body: result.body };
     }
 
-    // 5. When a domain event processor is injected (tests / Sprint 4+), route through sequencer
+    // 5. The composed core backend routes every event through the session sequencer
     if (sequencer && hasDomainProcessor) {
       const result = await sequencer.submitEvent(event);
       return { statusCode: result.statusCode, body: result.body };
     }
 
-    // 6. Sprint 3 default boundary for unimplemented domain events:
+    // 6. Bare-app/test fallback when no core sequencer is composed:
     // Check existing idempotency & stale sequence, then return 501 WITHOUT consuming seq or storing a response.
     const payloadHash = idempotencyService.computePayloadHash(event);
     const existing = await idempotencyService.checkExisting(

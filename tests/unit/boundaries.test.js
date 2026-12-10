@@ -11,16 +11,15 @@ import { DHAKA_ZONE, nowDhaka, parseIsoTimestamp } from '../../src/utils/time.js
 import { createMockRuleEngineAdapter } from '../mocks/mockRuleEngineAdapter.js';
 
 describe('Core module boundaries & utilities (offline)', () => {
-  it('exposes Sprint 2 & Sprint 3 implemented modules and keeps Sprint 4+ modules as placeholders', () => {
+  it('exposes implemented core backend modules and keeps only the Rule Engine as provisional', () => {
     expect(SESSIONS_MODULE_STATUS).toBe('implemented');
     expect(EVENTS_MODULE_STATUS).toBe('implemented');
     expect(IDEMPOTENCY_MODULE_STATUS).toBe('implemented');
     expect(ORDERING_MODULE_STATUS).toBe('implemented');
     expect(REPOSITORIES_STATUS).toBe('implemented');
 
-    // Deferred to subsequent sprints — must remain placeholders
-    expect(LEDGER_MODULE_STATUS).toBe('placeholder');
-    expect(ANALYSTS_MODULE_STATUS).toBe('placeholder');
+    expect(LEDGER_MODULE_STATUS).toBe('implemented');
+    expect(ANALYSTS_MODULE_STATUS).toBe('implemented');
     expect(RULE_ENGINE_BOUNDARY_STATUS).toBe('provisional-placeholder');
   });
 

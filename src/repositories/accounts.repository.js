@@ -8,7 +8,8 @@ export const ACCOUNTS_INDEXES = Object.freeze([
   },
   {
     key: { session_id: 1, customer_id: 1 },
-    name: 'idx_accounts_session_customer',
+    name: 'uniq_accounts_session_customer',
+    unique: true,
   },
 ]);
 

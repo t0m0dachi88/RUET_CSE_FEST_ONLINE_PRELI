@@ -49,6 +49,12 @@ export function createSessionsRepository(db) {
         compiled: Boolean(sessionDoc.ruleset_metadata?.compiled),
         updated_at_seq: sessionDoc.ruleset_metadata?.updated_at_seq ?? 1,
       },
+      // Persist the raw active ruleset and its compiled JSON representation so a process
+      // restart can restore the exact rules in force for this simulated night.
+      active_ruleset: sessionDoc.active_ruleset ? structuredClone(sessionDoc.active_ruleset) : null,
+      compiled_ruleset: sessionDoc.compiled_ruleset
+        ? structuredClone(sessionDoc.compiled_ruleset)
+        : null,
       sequence_state: {
         last_processed_seq: sessionDoc.sequence_state?.last_processed_seq ?? 1,
         next_expected_seq: initialNextSeq,
@@ -151,21 +157,34 @@ export function createSessionsRepository(db) {
 
   async function updateRulesetMetadata(sessionId, rulesetMetadata, options = {}) {
     const now = new Date();
+    const setFields = {
+      ruleset_metadata: {
+        version: rulesetMetadata.version ?? null,
+        default_decision: rulesetMetadata.default_decision ?? null,
+        default_reason: rulesetMetadata.default_reason ?? null,
+        rule_count: rulesetMetadata.rule_count ?? 0,
+        compiled: Boolean(rulesetMetadata.compiled),
+        updated_at_seq: rulesetMetadata.updated_at_seq,
+      },
+      updated_at: now,
+    };
+
+    // Only replace active rules when the caller explicitly supplies them. A failed
+    // RULES_UPDATE must leave both active_ruleset and compiled_ruleset untouched.
+    if (Object.hasOwn(rulesetMetadata, 'active_ruleset')) {
+      setFields.active_ruleset = rulesetMetadata.active_ruleset
+        ? structuredClone(rulesetMetadata.active_ruleset)
+        : null;
+    }
+    if (Object.hasOwn(rulesetMetadata, 'compiled_ruleset')) {
+      setFields.compiled_ruleset = rulesetMetadata.compiled_ruleset
+        ? structuredClone(rulesetMetadata.compiled_ruleset)
+        : null;
+    }
+
     const result = await collection.findOneAndUpdate(
       { session_id: sessionId },
-      {
-        $set: {
-          ruleset_metadata: {
-            version: rulesetMetadata.version ?? null,
-            default_decision: rulesetMetadata.default_decision ?? null,
-            default_reason: rulesetMetadata.default_reason ?? null,
-            rule_count: rulesetMetadata.rule_count ?? 0,
-            compiled: Boolean(rulesetMetadata.compiled),
-            updated_at_seq: rulesetMetadata.updated_at_seq,
-          },
-          updated_at: now,
-        },
-      },
+      { $set: setFields },
       {
         returnDocument: 'after',
         ...withMongoSession(options),

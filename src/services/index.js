@@ -10,18 +10,24 @@ import {
   createEventSequencer,
   createRecoveryService,
 } from '../modules/ordering/index.js';
+import { createLedgerService, createDecisionPipeline } from '../modules/ledger/index.js';
+import { createAnalystService } from '../modules/analysts/index.js';
 import { createDecideService } from './decide.service.js';
 
 /**
- * Composes Sprint 2 & Sprint 3 repositories, validators, ordering engine, recovery service,
- * and domain services from a connected MongoDB handle.
+ * Composes the complete core backend from a connected MongoDB handle.
+ *
+ * The Rule Engine remains injectable and deliberately separate. Without an adapter,
+ * security events, incoming-money events and analyst verdicts are processed, while
+ * money-out events and RULES_UPDATE return the explicit non-consuming 501 placeholder.
  *
  * @param {object} options
  * @param {import('mongodb').Db} options.db
  * @param {import('mongodb').MongoClient} [options.client]
- * @param {object | null} [options.ruleEngineAdapter] - Optional injectable Rule Engine adapter (provisional boundary)
- * @param {(event: object, context: object) => Promise<{ statusCode: number, body: object }>} [options.processOrderedEvent] - Optional injectable event processor for ordered events
- * @param {number} [options.requestTimeoutMs] - HTTP wait timeout for buffered ordered events (default 7500 ms)
+ * @param {object | null} [options.ruleEngineAdapter]
+ * @param {(event: object, context: object) => Promise<{ statusCode: number, body: object }>} [options.processOrderedEvent]
+ *        Optional override for integration tests or specialized deployments.
+ * @param {number} [options.requestTimeoutMs]
  * @param {import('pino').Logger} [options.logger]
  */
 export function createCoreServices({
@@ -59,6 +65,37 @@ export function createCoreServices({
     logger,
   });
 
+  const ledgerService = createLedgerService({
+    accountsRepo: repositories.accounts,
+    holdsRepo: repositories.holds,
+    ledgerRepo: repositories.ledger,
+    transactionManager: repositories.transactionManager,
+    logger,
+  });
+
+  const analystService = createAnalystService({
+    holdsRepo: repositories.holds,
+    analystCapacitiesRepo: repositories.analystCapacities,
+    confirmedFraudPayeesRepo: repositories.confirmedFraudPayees,
+    eventsRepo: repositories.events,
+    ledgerService,
+    transactionManager: repositories.transactionManager,
+    logger,
+  });
+
+  const decisionPipeline = createDecisionPipeline({
+    ledgerService,
+    analystService,
+    eventsRepo: repositories.events,
+    ruleEngineAdapter,
+    logger,
+  });
+
+  // The core backend owns all non-rule-engine event behavior. A supplied processor
+  // is an explicit override, not a requirement for the API to process core events.
+  const orderedEventProcessor = processOrderedEvent ?? ((event, context) =>
+    decisionPipeline.processEvent(event, context));
+
   const sessionQueue = createSessionQueue({ logger });
 
   const sequencer = createEventSequencer({
@@ -69,7 +106,8 @@ export function createCoreServices({
     idempotencyService,
     transactionManager: repositories.transactionManager,
     sessionQueue,
-    ...(processOrderedEvent ? { processOrderedEvent } : {}),
+    processOrderedEvent: orderedEventProcessor,
+    prepareOrderedEvent: (event, context) => decisionPipeline.prepareEvent(event, context),
     ...(requestTimeoutMs !== undefined ? { defaultRequestTimeoutMs: requestTimeoutMs } : {}),
     logger,
   });
@@ -85,7 +123,7 @@ export function createCoreServices({
     sessionService,
     idempotencyService,
     sequencer,
-    hasDomainProcessor: typeof processOrderedEvent === 'function',
+    hasDomainProcessor: true,
     sessionsRepo: repositories.sessions,
     accountsRepo: repositories.accounts,
     logger,
@@ -97,6 +135,9 @@ export function createCoreServices({
     eventPersistenceService,
     idempotencyService,
     sessionService,
+    ledgerService,
+    analystService,
+    decisionPipeline,
     sessionQueue,
     sequencer,
     recoveryService,

@@ -128,37 +128,76 @@ export function createSessionService({
       });
     }
 
-    // 3. Optional Rule Engine adapter activation (provisional injectable boundary only)
-    const ruleset = event.config.rules;
+    // 3. Compile the initial ruleset before opening the MongoDB transaction.
+    // This keeps any remote compiler latency outside the financial/session transaction.
+    const ruleset = structuredClone(event.config.rules);
+    let activeRuleset = structuredClone(ruleset);
+    let compiledRuleset = null;
+    let statusCode = 200;
+    let body = createAckBody();
+    let compiled = false;
+
+    if (ruleEngineAdapter && typeof ruleEngineAdapter.compileRuleset === 'function') {
+      const compilation = await ruleEngineAdapter.compileRuleset(ruleset);
+      if (!compilation || compilation.ok !== true || !compilation.compiledRuleset) {
+        // Rule Language §1.8: failed SESSION_START still creates the night and accounts,
+        // consumes seq 1, stores 422, and uses only the supplied default (no active rules).
+        statusCode = 422;
+        body = { error: ERROR_CODES.COMPILATION_FAILED };
+        activeRuleset = {
+          version: ruleset.version,
+          default: structuredClone(ruleset.default),
+          rules: [],
+        };
+        compiledRuleset = {
+          version: ruleset.version,
+          default_decision: ruleset.default.decision,
+          default_reason: ruleset.default.reason,
+          enabled_rules: [],
+          required_facts: [],
+          required_output_facts: [],
+          compiler_version: 'compilation-failed-default-only',
+        };
+      } else {
+        compiledRuleset = structuredClone(compilation.compiledRuleset);
+        compiled = true;
+      }
+    } else if (ruleEngineAdapter && typeof ruleEngineAdapter.activateRuleset === 'function') {
+      // Backward-compatible provisional adapter used by earlier tests/integrations.
+      const activation = await ruleEngineAdapter.activateRuleset({ sessionId, seq, rules: ruleset });
+      if (activation && activation.ok === false) {
+        statusCode = 422;
+        body = { error: ERROR_CODES.COMPILATION_FAILED };
+        activeRuleset = {
+          version: ruleset.version,
+          default: structuredClone(ruleset.default),
+          rules: [],
+        };
+        compiledRuleset = {
+          version: ruleset.version,
+          default_decision: ruleset.default.decision,
+          default_reason: ruleset.default.reason,
+          enabled_rules: [],
+          required_facts: [],
+          required_output_facts: [],
+          compiler_version: 'compilation-failed-default-only',
+        };
+      } else {
+        compiledRuleset = activation?.compiledRuleset
+          ? structuredClone(activation.compiledRuleset)
+          : null;
+        compiled = true;
+      }
+    }
+
     const rulesetMetadata = {
       version: ruleset.version,
       default_decision: ruleset.default.decision,
       default_reason: ruleset.default.reason,
-      rule_count: ruleset.rules.length,
-      compiled: false,
+      rule_count: activeRuleset.rules.length,
+      compiled,
       updated_at_seq: seq,
     };
-
-    let statusCode = 200;
-    let body = createAckBody();
-
-    if (ruleEngineAdapter && typeof ruleEngineAdapter.activateRuleset === 'function') {
-      const activation = await ruleEngineAdapter.activateRuleset({
-        sessionId,
-        seq,
-        rules: ruleset,
-      });
-
-      if (activation && activation.ok === false) {
-        // Rule Language §1.8: failed compilation still creates session with config & accounts,
-        // takes its seq turn, and stores 422 COMPILATION_FAILED for replay.
-        statusCode = 422;
-        body = { error: ERROR_CODES.COMPILATION_FAILED };
-        rulesetMetadata.compiled = false;
-      } else {
-        rulesetMetadata.compiled = true;
-      }
-    }
 
     const startedAt = toNightWatchDate(event.ts);
     idempotencyService.coordinator.track(sessionId, seq);
@@ -176,6 +215,8 @@ export function createSessionService({
               gap_timeout_ms: event.config.gap_timeout_ms,
             },
             ruleset_metadata: rulesetMetadata,
+            active_ruleset: activeRuleset,
+            compiled_ruleset: compiledRuleset,
             sequence_state: {
               last_processed_seq: seq,
               next_expected_seq: seq + 1,

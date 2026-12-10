@@ -270,6 +270,37 @@ describe('Complete AJV event validation (Sprint 2)', () => {
       );
     });
 
+
+    it('rejects received_at earlier than ts and SESSION_START sequence other than 1', () => {
+      const base = makeLogin();
+      expectErrorCode(
+        () => validator.validateStructure({ ...base, received_at: '2026-12-10T22:39:59+06:00' }),
+        400,
+        ERROR_CODES.INVALID_FIELD
+      );
+
+      expectErrorCode(
+        () => validator.validateStructure(makeSessionStart({ seq: 2 })),
+        400,
+        ERROR_CODES.INVALID_FIELD
+      );
+    });
+
+    it('rejects duplicate customer ownership in SESSION_START accounts', () => {
+      expectErrorCode(
+        () => validator.validateStructure(makeSessionStart({
+          config: {
+            accounts: [
+              { account_id: 'A-1', customer_id: 'C-1', balance: 1000 },
+              { account_id: 'A-2', customer_id: 'C-1', balance: 2000 },
+            ],
+          },
+        })),
+        400,
+        ERROR_CODES.INVALID_FIELD
+      );
+    });
+
     it('rejects SESSION_START with night_end earlier than night_start or duplicate account_ids', () => {
       expectErrorCode(
         () =>
@@ -365,6 +396,35 @@ describe('Complete AJV event validation (Sprint 2)', () => {
         ['A-113', 'A-999'],
         { session: undefined }
       );
+    });
+
+    it('rejects money events whose source account belongs to another customer and INTERNAL self-transfers', async () => {
+      const sessionsRepo = {
+        findBySessionId: vi.fn().mockResolvedValue({ session_id: 'S-014', status: 'ACTIVE' }),
+      };
+      const accountsRepo = {
+        findBySessionAndAccountId: vi.fn().mockResolvedValue({
+          session_id: 'S-014', account_id: 'A-113', customer_id: 'C-OTHER',
+        }),
+        existsInSession: vi.fn().mockResolvedValue(true),
+      };
+
+      await expect(
+        validator.validateReferences(makeBillPay(), { sessionsRepo, accountsRepo })
+      ).rejects.toMatchObject({ statusCode: 400, code: ERROR_CODES.INVALID_FIELD });
+
+      accountsRepo.findBySessionAndAccountId.mockResolvedValue({
+        session_id: 'S-014', account_id: 'A-113', customer_id: 'C-113',
+      });
+      const selfTransfer = makeTransfer({
+        rail: 'INTERNAL',
+        counterparty: {
+          account_id: 'A-113', bank: 'Byte City Bank', name: 'Same account', first_seen: null,
+        },
+      });
+      await expect(
+        validator.validateReferences(selfTransfer, { sessionsRepo, accountsRepo })
+      ).rejects.toMatchObject({ statusCode: 400, code: ERROR_CODES.INVALID_FIELD });
     });
 
     it('does not require external bank counterparty.account_id to exist in config.accounts on NPSB', async () => {

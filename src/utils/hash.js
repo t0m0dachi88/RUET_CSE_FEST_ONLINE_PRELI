@@ -27,13 +27,19 @@ export function canonicalizeJson(value) {
 }
 
 /**
- * Computes a stable SHA-256 hex digest of a complete JSON event payload.
- * Key order differences in nested objects produce the exact same hash.
+ * Computes a stable SHA-256 digest of an event identity payload.
+ * Object keys are canonicalized; root-level received_at is excluded per organizer clarification.
  *
  * @param {unknown} payload
  * @returns {string}
  */
 export function hashPayload(payload) {
-  const canonical = canonicalizeJson(payload);
+  // Organizer clarification: received_at is transport metadata and may differ on duplicate deliveries.
+  let identityPayload = payload;
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    identityPayload = { ...payload };
+    delete identityPayload.received_at;
+  }
+  const canonical = canonicalizeJson(identityPayload);
   return crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
 }

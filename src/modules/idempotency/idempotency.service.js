@@ -15,7 +15,7 @@ export const IDEMPOTENCY_OUTCOMES = Object.freeze({
  *
  * Guarantees:
  * - Events are uniquely identified by `(session_id, seq)`.
- * - Complete JSON payload is canonically hashed (SHA-256) independent of key ordering.
+ * - Payload is canonically hashed (SHA-256) independent of key ordering; root-level received_at is excluded per organizer clarification.
  * - Same `(session_id, seq)` + same payload returns exact stored HTTP status & body once available.
  * - Same `(session_id, seq)` + different payload throws `409 PAYLOAD_MISMATCH`.
  * - Atomic reservation via MongoDB unique index `{ session_id: 1, seq: 1 }` prevents concurrent

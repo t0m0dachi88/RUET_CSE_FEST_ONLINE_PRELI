@@ -1,131 +1,130 @@
 # Night Watch — Core Backend
 
-Core backend service for the **Night Watch** real-time banking fraud detection API (RUET CSE Fest 2K27 AI Hackathon — Preliminary Round).
+Backend service for the **Night Watch** real-time banking fraud-detection API (RUET CSE Fest 2K27 AI Hackathon).
 
-> **Project Status (Sprint 1 — Foundation Only)**
-> This repository currently contains the Sprint 1 backend scaffold: Express 5 HTTP setup, `GET /health`, a clearly marked `POST /decide` placeholder (`501 NOT_IMPLEMENTED`), MongoDB Atlas driver lifecycle with startup verification and graceful shutdown, modular domain boundaries, and automated tests.
->
-> It is **not** competition-ready yet. Rule parsing/evaluation, event sequencing, idempotency, ledger mechanics, and database schemas are intentionally excluded from Sprint 1.
+## Current implementation status
 
-## Technology Stack
+The repository contains the core backend foundation and banking infrastructure:
 
-- **Runtime:** Node.js LTS (`>=20.0.0`, ES Modules)
-- **Web Framework:** Express 5
-- **Database:** MongoDB Atlas via the official `mongodb` Node.js driver
-- **Validation:** AJV
-- **Date/Time:** Luxon (`Asia/Dhaka` / `UTC+06:00` helpers)
-- **Logging:** Pino (structured JSON logs with credential redaction)
-- **Configuration:** `dotenv`
-- **Testing:** Vitest + Supertest
+- Express 5 API (`GET /health`, `POST /decide`).
+- MongoDB Atlas integration using the official Node.js driver.
+- Session lifecycle and per-session account initialization.
+- AJV validation for all 15 official event types.
+- Persistent event history and exact response replay.
+- Idempotency and per-session event ordering.
+- Out-of-order buffering, 1500 ms gap handling, stale-sequence detection and restart recovery.
+- Ledger operations, reservations, internal transfers, account freezing and analyst verdict processing.
+- A Rule Engine adapter boundary with support for pre-transaction ruleset compilation.
 
-## Project Structure
+**The final natural-language Rule Engine is not yet integrated.** Until it is installed, valid security events, incoming credits and analyst verdicts are handled by the core backend. Money-out events that reach Rule Engine Step 4 and `RULES_UPDATE` return an explicit development `501 NOT_IMPLEMENTED` placeholder; they do not consume the sequence or change financial state. Do not submit this state as a completed competition service.
+
+## Technology stack
+
+- Node.js LTS (ES Modules)
+- Express 5
+- MongoDB Atlas (official `mongodb` driver)
+- AJV
+- Luxon (`Asia/Dhaka`)
+- Pino
+- Vitest + Supertest
+
+## Project structure
 
 ```text
-.
-├── docs/
-│   ├── architecture.md            # Core architecture & pending decisions
-│   └── rule-engine-boundary.md    # Provisional Rule Engine integration boundary
-├── src/
-│   ├── app.js                     # Express application factory
-│   ├── server.js                  # Server bootstrap & graceful shutdown
-│   ├── config/env.js              # Environment loading & AJV validation
-│   ├── db/mongo.js                # MongoDB Atlas connection lifecycle
-│   ├── routes/                    # /health and /decide route definitions
-│   ├── controllers/               # Thin route controllers
-│   ├── middleware/                # Request logging, JSON validation, 404 & error handlers
-│   ├── modules/                   # Core domain module boundaries (Sprint 1 placeholders)
-│   │   ├── sessions/
-│   │   ├── events/
-│   │   ├── ordering/
-│   │   ├── idempotency/
-│   │   ├── ledger/
-│   │   ├── analysts/
-│   │   └── rules/                 # Placeholder only (Rule Engine boundary)
-│   ├── repositories/              # Database repository boundary (no schemas/indexes yet)
-│   └── utils/                     # Logger, errors, Luxon time helper, AJV factory
-├── tests/
-│   ├── unit/                      # Offline unit tests
-│   ├── integration/               # Offline Express + Supertest HTTP tests
-│   ├── atlas/                     # Live MongoDB Atlas tests (separated from offline suite)
-│   └── mocks/                     # Provisional test-only mocks
-├── .env.example
-├── .gitignore
-└── package.json
+src/
+  app.js
+  server.js
+  config/                  # Environment configuration
+  db/                      # MongoDB lifecycle
+  routes/ controllers/ middleware/
+  modules/
+    events/                # Validation, persistence, history reader
+    sessions/              # Night/session lifecycle
+    idempotency/            # Duplicate reservation and response replay
+    ordering/               # Per-session sequencing, gap timers, recovery
+    ledger/                 # Banking decision pipeline and money effects
+    analysts/               # Hold capacity, verdicts, confirmed fraud payees
+    rules/                  # Provisional Rule Engine boundary
+  repositories/             # MongoDB collections and persistence
+  services/                 # Core service composition and HTTP orchestration
+tests/
+  unit/ integration/ ordering/ ledger/ analysts/ atlas/ fixtures/ helpers/
+docs/
 ```
 
 ## Setup
 
-### 1. Install dependencies
-
 ```bash
-npm install
-```
-
-### 2. Configure environment variables
-
-Copy `.env.example` to `.env` and fill in your MongoDB Atlas connection string:
-
-```bash
+npm ci
 cp .env.example .env
 ```
 
-Never commit `.env` or hardcode credentials in source code.
+Set `MONGODB_URI` and, if needed, `MONGODB_DB_NAME` in `.env`. Never commit `.env` or share database credentials.
 
-### Required & Optional Environment Variables
-
-| Variable | Required | Default | Description |
-| --- | --- | --- | --- |
-| `MONGODB_URI` | Yes (runtime & Atlas tests) | — | MongoDB Atlas connection string (`mongodb+srv://...` or `mongodb://...`) |
-| `MONGODB_DB_NAME` | No | `night_watch` | Target MongoDB database name |
-| `NODE_ENV` | No | `development` | `development`, `test`, or `production` |
-| `HOST` | No | `0.0.0.0` | Bind host for HTTP server |
-| `PORT` | No | `3000` | HTTP listening port (`0` allowed for ephemeral test ports) |
-| `LOG_LEVEL` | No | `info` | Pino log level (`fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent`) |
-| `JSON_BODY_LIMIT` | No | `1mb` | Max JSON request payload size |
-| `SHUTDOWN_TIMEOUT_MS` | No | `10000` | Max ms to drain active HTTP connections during graceful shutdown |
-| `MONGODB_CONNECT_TIMEOUT_MS` | No | `10000` | MongoDB socket connection timeout (ms) |
-| `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | No | `5000` | MongoDB server selection timeout (ms) |
-| `MONGODB_MAX_POOL_SIZE` | No | `20` | MongoDB connection pool maximum size |
-| `MONGODB_MIN_POOL_SIZE` | No | `0` | MongoDB connection pool minimum size |
-| `RUN_ATLAS_TESTS` | No | `false` | Must be `true` to execute live Atlas tests in `tests/atlas/` |
-
-## Running the Service
+## Run
 
 ```bash
-# Production start (connects & pings MongoDB Atlas before listening)
 npm start
-
-# Development mode with Node's native file watcher
 npm run dev
 ```
 
-## Endpoints (Sprint 1)
+The production bootstrap connects to MongoDB, verifies indexes, recovers active sessions, and then starts listening.
 
-| Method | Path | Behavior |
-| --- | --- | --- |
-| `GET` | `/health` | Returns HTTP `200` with exact JSON `{"status":"ok"}` |
-| `POST` | `/decide` | Validates JSON object body (`400 {"error":"MALFORMED_JSON"}` on invalid/non-object JSON), otherwise returns `501 {"error":"NOT_IMPLEMENTED","placeholder":true,...}` |
+## API
 
-> **API Access Policy:** Grader-facing endpoints (`GET /health`, `POST /decide`) intentionally do **not** require JWTs, API keys, cookies, or user authentication middleware, keeping strict compatibility with the official competition contract. Security is enforced via `session_id` isolation, domain/event validation, idempotency, environment-managed Atlas credentials, and HTTPS deployment.
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | Returns HTTP 200 and `{"status":"ok"}` |
+| POST | `/decide` | Receives every official Night Watch event type |
 
-## Running Tests
+The grader-facing endpoints intentionally do not require JWT, API keys or user login. Session isolation and event/account validation are domain-level controls required by the competition contract.
 
-Offline tests and live MongoDB Atlas tests are strictly separated:
+## Tests
 
 ```bash
-# Run all offline unit + HTTP integration tests (no live Atlas required)
 npm test
-# or explicitly:
 npm run test:offline
-
-# Watch mode for offline tests
-npm run test:watch
-
-# Run live MongoDB Atlas connectivity tests (requires RUN_ATLAS_TESTS=true and valid MONGODB_URI in .env)
 npm run test:atlas
 ```
 
-## Architecture & Integration Docs
+Atlas tests require a replica-set-capable MongoDB Atlas URI and `RUN_ATLAS_TESTS=true`. A skipped Atlas suite is not evidence of live database verification.
 
-- [Core Architecture Notes](docs/architecture.md)
-- [Provisional Rule Engine Integration Boundary](docs/rule-engine-boundary.md)
+## Engineering documents
+
+- `docs/architecture.md`
+- `docs/data-model.md`
+- `docs/ordering-design.md`
+- `docs/concurrency-design.md`
+- `docs/recovery-design.md`
+- `docs/ledger-design.md`
+- `docs/analyst-processing.md`
+- `docs/financial-state-transitions.md`
+- `docs/rule-engine-boundary.md`
+
+
+## Rule compiler configuration
+
+For natural-language rule compilation, configure `GROQ_API_KEY` as the primary provider and `OPENROUTER_API_KEY` as the backup provider. The compiler validates all provider output locally before activating a ruleset. Without provider credentials, the included local fallback supports only a limited set of rule phrasings and is not sufficient for broad hidden-rule coverage. `OPENROUTER_SITE_URL` is optional; set it to the public URL of this deployed application for OpenRouter attribution. Never commit `.env`. Use `.env.example` as the template.
+
+
+## Running tests
+
+Run the offline application test suite (the Vitest config explicitly excludes dependency tests under `node_modules`):
+
+```bash
+npm test
+```
+
+Run organizer clarification/provider tests separately:
+
+```bash
+npm run test:organizer
+```
+
+Run live MongoDB Atlas integration tests (requires `RUN_ATLAS_TESTS=true` and `MONGODB_URI` in `.env`):
+
+```bash
+npm run test:atlas
+```
+
+Atlas tests use `vitest.atlas.config.js`, which is separate from the offline test configuration.

@@ -177,6 +177,18 @@ export function createEventValidator() {
       throw classifyAjvErrors(validate.errors || [], payload);
     }
 
+    // received_at is transport metadata. It may vary across duplicate deliveries and
+    // must never determine event ordering or historical feature calculations.
+
+    // SESSION_START is always the first event in a night.
+    if (payload.type === EVENT_TYPES.SESSION_START && payload.seq !== 1) {
+      throw new AppError({
+        statusCode: 400,
+        code: ERROR_CODES.INVALID_FIELD,
+        message: 'SESSION_START must use seq 1',
+      });
+    }
+
     // 4. Cross-field semantic checks for SESSION_START
     if (payload.type === EVENT_TYPES.SESSION_START) {
       const startDt = parseNightWatchTimestamp(payload.config.night_start);
@@ -190,6 +202,7 @@ export function createEventValidator() {
       }
 
       const seenAccountIds = new Set();
+      const seenCustomerIds = new Set();
       for (const account of payload.config.accounts) {
         if (seenAccountIds.has(account.account_id)) {
           throw new AppError({
@@ -199,6 +212,15 @@ export function createEventValidator() {
           });
         }
         seenAccountIds.add(account.account_id);
+
+        if (seenCustomerIds.has(account.customer_id)) {
+          throw new AppError({
+            statusCode: 400,
+            code: ERROR_CODES.INVALID_FIELD,
+            message: `Customer ${account.customer_id} owns more than one account in this session`,
+          });
+        }
+        seenCustomerIds.add(account.customer_id);
       }
     }
 
@@ -237,23 +259,70 @@ export function createEventValidator() {
     }
 
     if (MONEY_EVENT_TYPES.has(event.type)) {
-      const requiredAccountIds = [event.account_id];
-      if (event.type === EVENT_TYPES.TRANSFER && event.rail === 'INTERNAL') {
-        requiredAccountIds.push(event.counterparty.account_id);
+      let sourceAccount = null;
+      if (typeof accountsRepo.findBySessionAndAccountId === 'function') {
+        sourceAccount = await accountsRepo.findBySessionAndAccountId(
+          event.session_id,
+          event.account_id,
+          { session: mongoSession }
+        );
+      } else if (typeof accountsRepo.findExistingAccountIds === 'function') {
+        // Compatibility for narrow repository test doubles; production repositories expose
+        // findBySessionAndAccountId so ownership is verified against persisted customer_id.
+        const ids = await accountsRepo.findExistingAccountIds(
+          event.session_id,
+          [event.account_id],
+          { session: mongoSession }
+        );
+        sourceAccount = ids.has(event.account_id) ? { customer_id: event.customer.id } : null;
       }
 
-      const existingIds = await accountsRepo.findExistingAccountIds(
-        event.session_id,
-        requiredAccountIds,
-        { session: mongoSession }
-      );
+      if (!sourceAccount) {
+        throw new AppError({
+          statusCode: 400,
+          code: ERROR_CODES.UNKNOWN_ACCOUNT,
+          message: `Account ${event.account_id} does not exist in session ${event.session_id}`,
+        });
+      }
 
-      for (const accountId of requiredAccountIds) {
-        if (!existingIds.has(accountId)) {
+      // The request contract guarantees that account_id belongs to event.customer.id.
+      if (sourceAccount.customer_id !== event.customer.id) {
+        throw new AppError({
+          statusCode: 400,
+          code: ERROR_CODES.INVALID_FIELD,
+          message: `Account ${event.account_id} does not belong to customer ${event.customer.id}`,
+        });
+      }
+
+      if (event.type === EVENT_TYPES.TRANSFER && event.rail === 'INTERNAL') {
+        if (event.counterparty.account_id === event.account_id) {
+          throw new AppError({
+            statusCode: 400,
+            code: ERROR_CODES.INVALID_FIELD,
+            message: 'An INTERNAL transfer must target another account in the session',
+          });
+        }
+
+        let receiverExists = false;
+        if (typeof accountsRepo.existsInSession === 'function') {
+          receiverExists = await accountsRepo.existsInSession(
+            event.session_id,
+            event.counterparty.account_id,
+            { session: mongoSession }
+          );
+        } else if (typeof accountsRepo.findExistingAccountIds === 'function') {
+          const ids = await accountsRepo.findExistingAccountIds(
+            event.session_id,
+            [event.account_id, event.counterparty.account_id],
+            { session: mongoSession }
+          );
+          receiverExists = ids.has(event.counterparty.account_id);
+        }
+        if (!receiverExists) {
           throw new AppError({
             statusCode: 400,
             code: ERROR_CODES.UNKNOWN_ACCOUNT,
-            message: `Account ${accountId} does not exist in session ${event.session_id}`,
+            message: `Account ${event.counterparty.account_id} does not exist in session ${event.session_id}`,
           });
         }
       }

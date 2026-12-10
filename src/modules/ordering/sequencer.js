@@ -81,6 +81,7 @@ export function createDefaultOrderedEventProcessor() {
  * @param {ReturnType<import('../../repositories/transactionManager.js').createTransactionManager> | null} [deps.transactionManager]
  * @param {ReturnType<typeof createSessionQueue>} [deps.sessionQueue]
  * @param {(event: object, context: object) => Promise<{ statusCode: number, body: object }>} [deps.processOrderedEvent]
+ * @param {(event: object, context: object) => Promise<object>} [deps.prepareOrderedEvent] - Runs before the MongoDB transaction (e.g. bounded rule compilation).
  * @param {number} [deps.defaultRequestTimeoutMs=7500]
  * @param {import('pino').Logger} [deps.logger]
  */
@@ -93,6 +94,7 @@ export function createEventSequencer({
   transactionManager = null,
   sessionQueue = createSessionQueue(),
   processOrderedEvent = createDefaultOrderedEventProcessor(),
+  prepareOrderedEvent = null,
   defaultRequestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   logger,
 }) {
@@ -336,17 +338,29 @@ export function createEventSequencer({
     let updatedSessionDoc = null;
 
     try {
+      // Preparation deliberately runs outside the MongoDB transaction. Rule compilation can
+      // involve a bounded remote model call; holding an ACID transaction open during that call
+      // risks transaction expiry and wastes database resources. The event is already at the
+      // head of its session queue, so no later event can overtake this preparation step.
+      const preparationContext = {
+        sessionId,
+        seq,
+        payloadHash,
+        session: buildSessionSnapshot(state),
+        sessionsRepo,
+        accountsRepo,
+        eventsRepo,
+        responsesRepo,
+      };
+      const prepared = prepareOrderedEvent
+        ? await prepareOrderedEvent(event, preparationContext)
+        : undefined;
+
       await runAtomic(async (mongoSession) => {
         const context = {
-          sessionId,
-          seq,
-          payloadHash,
-          session: buildSessionSnapshot(state),
+          ...preparationContext,
           mongoSession,
-          sessionsRepo,
-          accountsRepo,
-          eventsRepo,
-          responsesRepo,
+          prepared,
         };
 
         const result = await processOrderedEvent(event, context);
@@ -546,6 +560,16 @@ export function createEventSequencer({
       }
 
       const state = await ensureSessionStateLoaded(sessionId);
+
+      // SESSION_END is the final event in a night. Exact duplicates were handled by the
+      // immutable response fast path above; no new event may mutate an ENDED session.
+      if (state.status === SESSION_STATUS.ENDED) {
+        throw new AppError({
+          statusCode: 409,
+          code: ERROR_CODES.STALE_SEQ,
+          message: `Session ${sessionId} has already ended`,
+        });
+      }
 
       // Re-check idempotency inside the session critical section
       const existing = await idempotencyService.checkExisting(sessionId, seq, payloadHash);

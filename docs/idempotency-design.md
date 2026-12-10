@@ -29,3 +29,8 @@ When a duplicate request arrives while the original `(session_id, seq)` is still
 - **Single-Process In-Flight Coordinator:** `createInFlightCoordinator()` coordinates waiters inside a single Node.js process (sufficient for single-instance hackathon deployment). Multi-instance horizontal scaling would require polling `responses` or MongoDB Change Streams for cross-process `PENDING_DUPLICATE` wakeups.
 - **No Ordering Queue Yet:** Out-of-order buffering, `gap_timeout_ms` timers, and `409 STALE_SEQ` handling are deferred to Sprint 3 (`src/modules/ordering/`).
 - **Crash Recovery of Stuck `PENDING` Events:** Recovery semantics for a process crash between `reserveSlot()` and `completeSlot()` will be integrated alongside the Sprint 3 ordering coordinator.
+
+
+## Organizer clarification (10 Dec 2026)
+
+Duplicate delivery identity is `(session_id, seq, payload)` with the root-level `received_at` field ignored. All other payload fields remain part of the canonical SHA-256 hash. A changed `received_at` alone replays the original response; any other payload difference returns `409 PAYLOAD_MISMATCH`.

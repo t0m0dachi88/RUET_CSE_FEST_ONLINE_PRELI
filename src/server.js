@@ -6,6 +6,7 @@ import { createLogger } from './utils/logger.js';
 import { createMongoDatabase } from './db/mongo.js';
 import { createApp } from './app.js';
 import { createCoreServices } from './services/index.js';
+import { createRuleEngineAdapter } from './modules/rules/index.js';
 
 /**
  * Starts the HTTP server after connecting and verifying MongoDB Atlas.
@@ -29,9 +30,17 @@ export async function startServer({ config, logger, db, app, services }) {
       coreServices = createCoreServices({
         db: db.getDb(),
         client: db.getClient(),
+        ruleEngineAdapter: createRuleEngineAdapter(),
         logger,
       });
+    }
+
+    // Supplied services and internally composed services must receive the same startup
+    // guarantees: indexes verified before traffic and pending sessions recovered before listen.
+    if (coreServices?.repositories?.ensureAllIndexes) {
       await coreServices.repositories.ensureAllIndexes();
+    }
+    if (coreServices?.recoveryService?.recoverActiveSessions) {
       await coreServices.recoveryService.recoverActiveSessions();
     }
   } catch (error) {
@@ -54,6 +63,7 @@ export async function startServer({ config, logger, db, app, services }) {
     });
   } catch (error) {
     logger.error({ err: error }, 'Failed to bind HTTP server');
+    await coreServices?.sequencer?.shutdown?.();
     await db.close();
     throw error;
   }
