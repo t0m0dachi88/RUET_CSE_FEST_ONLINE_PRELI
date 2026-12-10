@@ -177,8 +177,19 @@ export function createEventValidator() {
       throw classifyAjvErrors(validate.errors || [], payload);
     }
 
-    // received_at is transport metadata. It may vary across duplicate deliveries and
-    // must never determine event ordering or historical feature calculations.
+    // received_at is transport metadata: it may differ between duplicate deliveries,
+    // but each individual delivery must still satisfy the envelope contract that it
+    // is not earlier than the event timestamp. It never determines event ordering or
+    // historical feature calculations.
+    const eventTs = parseNightWatchTimestamp(payload.ts);
+    const receivedAt = parseNightWatchTimestamp(payload.received_at);
+    if (receivedAt.toMillis() < eventTs.toMillis()) {
+      throw new AppError({
+        statusCode: 400,
+        code: ERROR_CODES.INVALID_FIELD,
+        message: 'received_at cannot be earlier than ts',
+      });
+    }
 
     // SESSION_START is always the first event in a night.
     if (payload.type === EVENT_TYPES.SESSION_START && payload.seq !== 1) {

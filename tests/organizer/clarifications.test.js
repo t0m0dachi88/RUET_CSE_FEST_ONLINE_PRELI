@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { hashPayload } from '../../src/utils/hash.js';
 import { createOutcomeAggregationPolicy } from '../../src/modules/rules/rule-evaluator.js';
+import { createEventValidator } from '../../src/modules/events/validator.js';
 
 test('organizer: duplicate deliveries ignore received_at only', () => {
   const base = {
@@ -12,6 +13,10 @@ test('organizer: duplicate deliveries ignore received_at only', () => {
   const duplicate = { ...base, received_at: '2026-12-10T23:20:07+06:00' };
   assert.equal(hashPayload(base), hashPayload(duplicate));
   assert.notEqual(hashPayload(base), hashPayload({ ...duplicate, amount: 15001 }));
+
+  const validator = createEventValidator();
+  assert.doesNotThrow(() => validator.validateStructure(base));
+  assert.doesNotThrow(() => validator.validateStructure(duplicate));
 });
 
 test('organizer: strictest matching decision wins and reasons come only from winning-decision rules', () => {
